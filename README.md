@@ -2,299 +2,235 @@
 
 **Perception-Reliability- and Contact-Feasibility-Aware Whole-Body Control for Humanoid Locomotion in Complex Terrain**
 
-面向复杂地形的人形机器人感知可靠性与接触可行性驱动的全身运动控制研究。
+面向复杂地形的人形机器人全身运动控制研究。当前使用 **E1 25DoF** 和 **mjlab**，由 Mimic 跟踪生成物理参考轨迹，由 Parkour Baseline 训练视觉越障策略。
 
-当前已完成 E1 25 自由度机器人的数据处理流程：重定向 CSV 转换、动作与场景配对、Mimic 跟踪训练、策略回放，以及 AMP 参考特征导出。
+[环境配置](#环境配置) · [数据处理](#数据处理) · [Baseline 训练与回放](#baseline-训练与回放) · [Baseline 配置](#baseline-配置) · [日志与测试](#日志与测试)
 
-APEX 上箱与下箱技能已迁移到 E1 25DoF 和 mjlab。见 [APEX 训练与回放说明](src/prcf/tasks/parkour/config/apex/README.md)。
+## 环境配置
 
-```text
-重定向 CSV → mjlab NPZ → 配套场景 JSON → Mimic 训练 → 策略执行 → 导出 AMP NPZ
-```
+在项目根目录执行下文命令。项目使用 **Python 3.13** 和 **mjlab 1.6.0**，依赖版本由 `uv.lock` 固定。本机和训练服务器分别创建自己的 `.venv/`。
 
-以下命令均在项目根目录执行。多行命令中的反斜杠 `\` 后不要添加空格。
-
-## 1. 环境配置
-
-项目使用 **uv、Python 3.13 和 PyPI 上的 mjlab 1.6.0**，依赖版本记录在 `uv.lock`。本机和服务器分别创建自己的 `.venv/`，传输项目时可以跳过这个目录。
-
-### 安装 uv
-
-首次配置时，如果终端找不到 `uv`，在 Linux 上执行以下命令。已有 `uv` 可以直接创建环境。[uv 官方安装文档](https://docs.astral.sh/uv/getting-started/installation/)
+首次安装 uv 时执行以下命令。 [uv 安装文档](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
-uv --version
 ```
 
-### 创建或重建环境
-
-先进入项目根目录。本机路径为 `/home/dai/PRCF`，服务器路径示例为 `/root/gpufree-data/PRCF`。
+创建虚拟环境并安装锁定依赖。
 
 ```bash
-if [ ! -d .venv ]; then
-  uv venv --python 3.13 --prompt PRCF
-fi
+uv venv --python 3.13 --prompt PRCF
 uv sync --locked
-```
-
-缺少 Python 3.13 时，uv 会自动下载。创建后，环境目录为 `.venv/`，激活时终端显示 `(PRCF)`。以后可以直接用 `uv run` 运行脚本，也可以手动激活。
-
-```bash
-source .venv/bin/activate
-```
-
-### 验证安装
-
-检查 Python 版本、mjlab 导入路径和已注册任务。
-
-```bash
 uv run --locked python --version
-uv run --locked python -c "import mjlab; print(mjlab.__file__)"
 uv run --locked python scripts/list_envs.py
 ```
 
-mjlab 的导入路径应位于 `.venv/` 的 `site-packages` 中。`third_party/mjlab/` 是可选的源码查阅目录。
+已有 `.venv/` 时直接运行 `uv sync --locked`。下文通过 `uv run` 使用项目环境，也可以用 `source .venv/bin/activate` 手动激活。
 
-使用 GPU 训练前，再确认服务器能识别 NVIDIA 显卡，并检查 PyTorch 输出为 `CUDA: True`。训练命令的设备参数可用 `--device cuda:0`。
+使用 GPU 训练前确认 CUDA 可用。
 
 ```bash
 nvidia-smi
-uv run --locked python -c "import torch; print('Torch:', torch.__version__, 'CUDA:', torch.cuda.is_available())"
+uv run --locked python -c "import torch; print('CUDA:', torch.cuda.is_available())"
 ```
 
-## 2. 数据准备与场景配置
-
-当前动作资源放在：
+## 数据处理
 
 ```text
-src/prcf/asset/motion/e1/
-├── raw/                 # 原始动作，例如 BVH
-├── csv/                 # 已重定向到 E1 的 CSV
-└── npz/
-    ├── 017.npz          # 平地动作
-    ├── stairs.npz
-    ├── stairs.json      # 台阶几何与轨迹关联
-    ├── up_box.npz
-    ├── up_box.json
-    ├── down_box.npz
-    └── down_box.json
+E1 重定向 CSV → 动作 NPZ + 场景 JSON → Mimic 训练 → 导出 AMP NPZ → Baseline 训练
 ```
 
-### CSV 转 NPZ
+动作数据在 `src/prcf/asset/motion/e1/` 下。`raw/` 保存原始动作，`csv/` 保存已重定向到 E1 的动作，`npz/` 保存 Mimic 输入，`export_npz/` 保存 Baseline 默认参考轨迹。使用项目自带参考池时，可直接跳到 [Baseline 训练与回放](#baseline-训练与回放)。
 
-已有 NPZ 可以跳过此步骤。输入 CSV 无表头，共 32 列：根部 XYZ、根部四元数、25 个 E1 关节角。关节顺序须与当前 E1 模型一致。
+### 1. 转换 CSV
 
-以下是首次转换台阶动作的示例：
+CSV 无表头，共 32 列，依次为根部 XYZ、根部四元数和 25 个关节角。帧率、四元数顺序及关节顺序须与重定向输出一致。
 
 ```bash
 uv run python scripts/csv_to_npz_e1.py \
   --input-file src/prcf/asset/motion/e1/csv/114_09.csv \
-  --output-file src/prcf/asset/motion/e1/npz/stairs.npz \
-  --input-fps 50 \
-  --output-fps 50 \
-  --quaternion-order xyzw
+  --output-file logs/exports/kinematics/stairs.npz \
+  --input-fps 50 --output-fps 50 --quaternion-order xyzw
 ```
 
-`--input-fps` 和四元数顺序必须与 CSV 导出设置一致。转换器会计算身体位置、姿态和速度，并拒绝覆盖已有输出。转换结果是 Mimic 的输入参考。
+已有 NPZ 时可跳过转换。转换器会计算身体位姿和速度，输出路径应指向新文件。使用自己的 NPZ 配置障碍场景时，将场景 JSON 的 `motion_file` 指向该 NPZ，路径相对于 JSON 所在目录。
 
-### 选择动作与障碍物
+| 动作 | `src/prcf/asset/motion/e1/npz/` 下的输入 |
+| --- | --- |
+| 平地行走 | `017.npz` |
+| 台阶 | `stairs.json` |
+| 上箱 | `up_box.json` |
+| 下箱 | `down_box.json` |
 
-| 动作 | 训练、play 和导出时使用的输入 |
-|---|---|
-| 平地 | `src/prcf/asset/motion/e1/npz/017.npz` |
-| 台阶 | `src/prcf/asset/motion/e1/npz/stairs.json` |
-| 上箱 | `src/prcf/asset/motion/e1/npz/up_box.json` |
-| 下箱 | `src/prcf/asset/motion/e1/npz/down_box.json` |
+带障碍的动作使用 JSON，直接传 NPZ 时使用默认平地。JSON 记录障碍几何、摩擦及动作坐标对齐，箱体尺寸为完整长宽高，位置为中心坐标，单位为米。
 
-JSON 通过 `motion_file` 关联 NPZ，保存障碍物尺寸、位置、摩擦和轨迹坐标对齐。箱体 `size_xyz` 使用完整长宽高，`position` 使用中心位置，单位均为米。
-
-**障碍动作应传 JSON。** 训练和策略 play 直接读取 NPZ 时使用默认平地，不会自动加载旁边的 JSON。
-
-## 3. 回放输入轨迹与编辑障碍物
-
-不需要训练 checkpoint，默认使用网页编辑器：
+### 2. 回放动作与编辑场景
 
 ```bash
-uv run python scripts/replay_motion.py \
-  --motion-file src/prcf/asset/motion/e1/npz/stairs.json
+MIMIC_MOTION="src/prcf/asset/motion/e1/npz/stairs.json"
+
+uv run python scripts/replay_motion.py --motion-file "$MIMIC_MOTION"
+uv run python scripts/replay_motion.py --motion-file "$MIMIC_MOTION" --headless
 ```
 
-打开终端显示的地址，通常为 `http://127.0.0.1:8080`。支持暂停、播放、逐帧查看、调速、切换动作、拖动障碍物，以及修改尺寸和位置。
+第一条回放命令打开 Viser 场景编辑器，地址由终端打印，默认 `http://127.0.0.1:8080`。可以逐帧查看、调整障碍物，点「保存场景」写回 JSON，旧文件备份到同目录的 `.scene_backups/`。无界面命令在 CPU 上检查单条动作。使用 `--viewer native` 可打开 MuJoCo 窗口，使用 `--port 8081` 可更换 Viser 端口。
 
-点击“保存场景”更新配套 JSON，旧配置自动备份到同目录 `.scene_backups/`。切换动作保留未保存草稿。网页模式会浏览同目录动作，并优先采用已有场景 JSON。
-
-浏览整个动作目录：
+也可以浏览整个动作目录。
 
 ```bash
 uv run python scripts/replay_motion.py --motion-file src/prcf/asset/motion/e1/npz
 ```
 
-原生窗口或无界面检查：
+### 3. 训练、续训与回放 Mimic
+
+| 任务 ID | 动作接口 |
+| --- | --- |
+| `PRCF-Mimic-E1-25DoF-Reference` | 以参考关节姿态为基准输出残差，含双脚世界位置跟踪奖励 |
+| `PRCF-Mimic-E1-25DoF` | 以固定站姿为基准输出关节目标 |
+
+下面使用参考残差任务。每次训练跟踪一条动作。训练、续训、回放和导出使用对应 checkpoint 的任务 ID 与动作，变量请在同一终端设置。
 
 ```bash
-uv run python scripts/replay_motion.py --motion-file src/prcf/asset/motion/e1/npz/stairs.json --viewer native
-uv run python scripts/replay_motion.py --motion-file src/prcf/asset/motion/e1/npz/stairs.json --headless
+uv run python scripts/train.py PRCF-Mimic-E1-25DoF-Reference \                                         
+  --motion-file src/prcf/asset/motion/e1/npz/I12.json --device cuda:0 \
+  --num-envs 4096 --max-iterations 30000
 ```
 
-端口占用时，网页编辑器可加 `--port 8081`。输入回放是运动学检查；实际物理执行由后面的策略 play 和评估完成。
-
-## 4. Mimic 训练
-
-| 任务 ID | 用途 |
-|---|---|
-| `PRCF-Mimic-E1-25DoF-Reference` | 当前使用：参考关节姿态加动作残差，并加入双脚世界位置跟踪奖励 |
-| `PRCF-Mimic-E1-25DoF` | 保留的基线：相对固定站姿输出关节目标 |
-
-两者都使用普通 PPO 和 `MjlabOnPolicyRunner`。**训练、play 和导出须使用与 checkpoint 一致的任务 ID。**
-
-下面统一使用参考残差任务，以台阶动作为例；在同一终端设置后续命令使用的变量：
+将 `RUN_ID` 和模型文件名替换为实际值，以下依次为续训与策略回放。窗口可以选 `--viewer native` 或 `--viewer viser`。
 
 ```bash
-PRCF_TASK="PRCF-Mimic-E1-25DoF-Reference"
-PRCF_MOTION="src/prcf/asset/motion/e1/npz/stairs.json"
-```
+MIMIC_CKPT="logs/$MIMIC_TASK/RUN_ID/model_1500.pt"
 
-切换平地、上箱或下箱动作时，修改 `PRCF_MOTION` 即可。当前每次运行跟踪一条动作，所有并行 env 共同训练一个策略。
+uv run python scripts/train.py "$MIMIC_TASK" \
+  --motion-file "$MIMIC_MOTION" --checkpoint "$MIMIC_CKPT" \
+  --device cuda:0 --num-envs 4096 --max-iterations 3000
 
-### 场景预检
-
-```bash
-uv run python scripts/train.py "$PRCF_TASK" --motion-file "$PRCF_MOTION" --num-envs 1 --dry-run
-```
-
-预检会加载动作并在 CPU 上编译场景。
-
-### 开始训练
-
-```bash
-uv run python scripts/train.py "$PRCF_TASK" \
-  --motion-file "$PRCF_MOTION" \
-  --num-envs 4096 \
-  --max-iterations 30000 \
-  --device cuda:0
-```
-
-训练结果写入 `logs/<任务ID>/<时间戳>/`，终端会显示实际运行目录。可以用 `--log-root` 修改根目录，用 `--seed` 指定随机种子。显存不足时降低 `--num-envs`。
-
-查看训练曲线：
-
-```bash
-uv run tensorboard --logdir logs --port 6006
-```
-
-### 选择 checkpoint 与继续训练
-
-将下面的 `RUN_ID` 替换为实际运行目录，checkpoint 文件名替换为要使用的版本。后续 play 和导出共用此变量：
-
-```bash
-PRCF_CHECKPOINT="logs/$PRCF_TASK/RUN_ID/model_1500.pt"
-```
-
-继续同一任务与动作的训练：
-
-```bash
-uv run python scripts/train.py "$PRCF_TASK" \
-  --motion-file "$PRCF_MOTION" \
-  --checkpoint "$PRCF_CHECKPOINT" \
-  --num-envs 4096 \
-  --max-iterations 3000 \
-  --device cuda:0
-```
-
-这里的 `3000` 表示额外训练轮数。续训恢复模型、优化器与迭代编号，并创建新的运行目录记录本次实验。
-
-## 5. Play：查看训练后的策略
-
-原生 MuJoCo 窗口：
-
-```bash
-uv run python scripts/play.py "$PRCF_TASK" \
-  --motion-file "$PRCF_MOTION" \
-  --checkpoint "$PRCF_CHECKPOINT" \
-  --device cuda:0 \
-  --viewer native
-```
-
-网页策略 viewer：
-
-```bash
-uv run python scripts/play.py "$PRCF_TASK" \
-  --motion-file "$PRCF_MOTION" \
-  --checkpoint "$PRCF_CHECKPOINT" \
+uv run python scripts/play.py PRCF-Mimic-E1-25DoF-Reference\
+  --motion-file src/prcf/asset/motion/e1/npz/I11.json\
+  --checkpoint logs/PRCF-Mimic-E1-25DoF-Reference/20261130_143403_251819/model_6000.pt\   
   --device cuda:0 \
   --viewer viser
 ```
 
-`play.py` 执行训练后的策略，从参考起点开始。它使用临时目录准备输入，退出后清理，**不会新增训练日志目录**。障碍物编辑使用第 3 节的 `replay_motion.py`；保存后的场景供下次启动训练或 play 时加载。
-
-## 6. 导出 AMP 轨迹
+### 4. 导出 AMP 参考
 
 ```bash
-uv run python scripts/export_reference.py "$PRCF_TASK" \
-  --motion-file "$PRCF_MOTION" \
-  --checkpoint "$PRCF_CHECKPOINT" \
-  --device cuda:0 \
-  --output-file logs/exports/stairs.npz
+uv run python scripts/export_reference.py PRCF-Mimic-E1-25DoF-Reference \
+  --motion-file src/prcf/asset/motion/e1/npz/I11.json --checkpoint logs/PRCF-Mimic-E1-25DoF-Reference/20261130_143403_251819/model_6000.pt \
+  --device cuda:0 --output-file src/prcf/asset/motion/e1/export_npz/I11.npz
+
+uv run python scripts/replay_motion.py --motion-file src/prcf/asset/motion/e1/export_npz/I11.npz
 ```
 
-每次执行从参考第 0 帧开始，采集策略实际运动并写出一个 NPZ。默认路径为
-`logs/exports/<任务ID>/<时间戳>/amp_obs.npz`。使用 `--output-file` 可以直接指定
-文件名。如果目标已存在，换一个文件名。
+导出从参考第 0 帧开始执行策略，每帧保存 357 维 `amp_obs` 和回放所需的位姿。检查 `termination` 和 `expected_frames` 可判断动作是否提前结束。省略 `--output-file` 时默认写入 `logs/exports/<任务 ID>/<运行 ID>/amp_obs.npz`。指定输出时使用新文件名。需要多次独立 rollout 时用 `--attempts N`，并省略 `--output-file`。 [Mimic 与 AMP 数据格式](docs/motion_format.md)
 
-NPZ 包含八个具名字段和拼接好的 `amp_obs` 矩阵。放进判别器前，可按同一轨迹的连续帧
-切成窗口。文件同时记录 `termination` 和 `expected_frames`，便于区分完整与提前结束的
-动作。导出直接保留已执行的帧。定义见 [AMP 数据格式](docs/motion_format.md#amp-判别器数据)。
+## Baseline 训练与回放
 
-同一个 NPZ 还保存了回放所需的 pelvis 世界位姿和场景。可直接打开文件或浏览目录。
+任务 ID 为 `PRCF-Parkour-E1-25DoF-Baseline`。默认用项目自带的 AMP 参考池训练全部八类地形。
+
+### 训练
 
 ```bash
-uv run python scripts/replay_motion.py --motion-file logs/exports/amp/stairs.npz
-uv run python scripts/replay_motion.py --motion-file logs/exports/amp
+uv run python scripts/train_baseline.py --num-envs 8 --dry-run
+
+uv run python scripts/train_baseline.py --device cuda:0 \
+  --num-envs 4096 --max-iterations 50000
 ```
 
-训练加载 `np.load(path, allow_pickle=False)['amp_obs']`，每帧 357 维。
+预检在 CPU 上编译场景并校验参考池。实际训练可用 `--seed` 指定随机种子，用 `--terrains` 选地形。比如只训练两种箱体时，在训练命令后加 `--terrains high_box long_high_box`。显存不足时可降低 `--num-envs`。
 
-## 7. 日志与配置文件
+使用自己导出的 AMP 轨迹时，可复制默认参考池 JSON，修改对应头的文件名、帧区间和权重，并用 `--reference-pools` 指定新清单。相对的 `motion_dir` 从项目根目录解析。
 
-```text
-logs/<任务ID>/<训练运行目录>/
-├── config/
-│   ├── env.json                # 生效的环境配置快照
-│   ├── rl.json                 # 网络与 PPO 参数
-│   ├── source.json             # 动作、场景、帧数、种子与 checkpoint 来源
-│   └── reference.npz           # 应用坐标对齐后的输入参考副本
-├── events.out.tfevents.*       # TensorBoard 曲线
-├── model_0.pt
-├── model_500.pt
-└── ...
-```
+### 续训
 
-`config/reference.npz` 保存对齐后的训练输入。导出目录里的 `amp_obs.npz` 保存实际执行的 AMP 特征。checkpoint 默认每 500 轮保存一次，正常结束还会保存最后一轮。
-
-`logs/` 已加入 `.gitignore`。旧 `outputs → logs` 链接仅用于兼容旧路径，实际结果保存在 `logs/`。
-
-## 8. 代码与详细文档
-
-| 位置 | 内容 |
-|---|---|
-| `src/prcf/asset/robot/e1/` | E1 MJCF 与执行器配置 |
-| `src/prcf/tasks/mimic/config/e1/` | 基线环境、PPO 配置与 MDP |
-| `src/prcf/tasks/mimic/config/e1_reference/` | 参考残差动作与脚部跟踪奖励 |
-| `src/prcf/asset/scene.py` | 共用的场景构建、动作读取和对齐 |
-| `scripts/train.py` | 训练、环境准备与 runner 创建 |
-| `scripts/play.py` | 策略回放 |
-| `scripts/replay_motion.py` | 参考动作回放、网页场景编辑 |
-| `scripts/export_reference.py` | 策略执行、轨迹采集、AMP 特征生成和保存 |
-| `scripts/csv_to_npz_e1.py` | E1 CSV 转换 |
-
-- [数据处理流程与实现说明](docs/preprocessing.md)
-- [NPZ 与附加数据字段](docs/motion_format.md)
-- [项目目录与实验组织](docs/project_structure.md)
-
-代码检查与测试入口：
+将 `RUN_ID` 和模型文件名替换为实际值。使用过地形子集或自定义参考池时，续训命令沿用对应的 `--terrains` 或 `--reference-pools`。
 
 ```bash
+BASELINE_CKPT="logs/PRCF-Parkour-E1-25DoF-Baseline/RUN_ID/model_1000.pt"
+
+uv run python scripts/train_baseline.py --device cuda:0 --num-envs 4096 \
+  --checkpoint "$BASELINE_CKPT" --max-iterations 5000
+```
+
+续训恢复 Actor、Critic、优化器和 AMP 判别器状态，额外训练 5,000 轮，并创建新的运行目录。
+
+### 策略回放
+
+```bash
+uv run python scripts/play_baseline.py --checkpoint "$BASELINE_CKPT" \
+  --device cuda:0 --viewer native
+
+uv run python scripts/play_baseline.py --checkpoint "$BASELINE_CKPT" \
+  --device cuda:0 --viewer viser --terrains high_box long_high_box
+```
+
+默认从地形等级 0 开始，环境数量默认为选中的地形种类数，可用 `--num-envs` 调整。预览地形使用下一节的 `--preview-terrain`，策略回放需要 checkpoint。
+
+### 地形预览
+
+```bash
+uv run python scripts/play_baseline.py --preview-terrain --viewer viser
+
+uv run python scripts/play_baseline.py --preview-terrain --viewer native \
+  --terrains high_box long_high_box
+```
+
+第一条预览全部地形，Viser 默认地址为 `http://127.0.0.1:8080`。第二条在 MuJoCo 原生窗口只看两列箱体。预览只编译并显示静态地形，在服务器上可加 `--dry-run` 做无界面检查。
+
+## Baseline 配置
+
+| 地形 | AMP 头 | 默认参考 |
+| --- | --- | --- |
+| `perlin_rough` | `locomotion` | `locomotion.npz` |
+| `square_gaps`、`stairs_up`、`stairs_up_high`、`stairs_down`、`stairs_down_high` | `stairs` | `stairs.npz` 的帧区间 `[326, 477)` |
+| `high_box`、`long_high_box` | `box` | `up_box.npz` 与 `down_box.npz` 等权采样 |
+
+每种地形占一列，每列十个难度等级。训练初始等级为 0–5，由地形课程调整。`long_high_box` 练习上箱，从地面出发，双脚在箱顶稳定站立后成功。`high_box` 练习下箱，从箱顶出发，在箱后稳定落地后成功。成功即结束回合。箱体任务允许手、膝接触，骨盆或躯干接触地形仍会终止回合。台阶保留斜向通行、下楼后退和 zero-stop 设置。
+
+<details>
+<summary>观测、网络与训练参数</summary>
+
+| 模块 | 配置 |
+| --- | --- |
+| 控制与深度 | 策略频率 50 Hz，相机 10 Hz。原始深度 64×36，裁剪为 32×18，保留最近两次采集 |
+| Actor | 单帧本体 86 维，15 帧历史。最近 5 帧与 51 维融合特征组成 481 维策略输入，输出 25 维关节动作 |
+| VDWL | 深度编码 1152 → 512 → 256 → 128，本体编码 1290 → 256 → 128 → 64。融合输出包括速度估计和本体、高度重建特征 |
+| Critic | 5 帧 93 维观测与 273 维高度扫描，共 738 维 |
+| AMP | 连续 4 帧 × 357 维，判别器主干 1428 → 1024 → 512 → 256。三个头按地形路由，窗口在回合结束或路由变化时重新积累 |
+| 优化 | 初始学习率 `1e-5`，自适应 KL，镜像损失系数 0.3。任务奖励与 AMP 风格奖励权重为 0.9 和 0.1 |
+
+</details>
+
+任务实现位于 [`src/prcf/tasks/parkour/config/baseline/`](src/prcf/tasks/parkour/config/baseline/)。
+
+| 文件 | 内容 |
+| --- | --- |
+| [`env_cfgs.py`](src/prcf/tasks/parkour/config/baseline/env_cfgs.py) | 观测、奖励、随机化、终止与课程 |
+| [`terrains.py`](src/prcf/tasks/parkour/config/baseline/terrains.py) | 地形生成与 AMP 路由 |
+| [`env.py`](src/prcf/tasks/parkour/config/baseline/env.py)、[`sensors.py`](src/prcf/tasks/parkour/config/baseline/sensors.py) | 环境步进与相机采样 |
+| [`rl_cfg.py`](src/prcf/tasks/parkour/config/baseline/rl_cfg.py) | 网络与 PPO、AMP、对称损失参数 |
+| [`mdp/`](src/prcf/tasks/parkour/config/baseline/mdp/)、[`rl/`](src/prcf/tasks/parkour/config/baseline/rl/) | 任务逻辑、VDWL 网络、PPO 与 AMP |
+| [`reference_pools.json`](src/prcf/tasks/parkour/config/baseline/reference_pools.json) | 参考轨迹、帧区间和采样权重 |
+
+## 日志与测试
+
+训练结果默认写入 `logs/<任务 ID>/<运行 ID>/`，可用 `--log-root` 修改。实际运行目录会显示在终端。
+
+| 文件 | 内容 |
+| --- | --- |
+| `model_*.pt` | 模型和续训状态 |
+| `events.out.tfevents.*` | TensorBoard 曲线 |
+| `config/env.json`、`config/rl.json` | 环境、模型和算法配置快照 |
+| `config/source.json` | 输入数据、运行选项与 checkpoint 来源 |
+| `config/reference.npz` | Mimic 对齐后的动作副本 |
+| `config/reference_pools.json` | Baseline 参考池快照 |
+
+```bash
+uv run tensorboard --logdir logs --port 6006
 uv run python -m unittest discover -s tests -v
 ```
+
+测试覆盖 Baseline 地形和课程、Mimic、参考残差动作、启动脚本和场景回放。
+
+更多细节见 [动作预处理](docs/preprocessing.md)、[数据格式](docs/motion_format.md)、[项目结构](docs/project_structure.md) 和 [Mimic 训练诊断](docs/training_diagnosis.md)。

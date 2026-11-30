@@ -2,7 +2,7 @@
 
 本文参考 `/home/dai/E1/E1_parkour_mjlab` 的任务组织方式：每个实验变体集中
 管理环境配置、算法配置、MDP 和 RL 扩展，通过任务 ID 选择运行。下面保留
-PRCF 已创建的目录命名。Mimic 一阶段已实现，操作见 [preprocessing.md](preprocessing.md)。Parkour 的 TIMP 基线已接入训练和回放，操作见 [TIMP 说明](../src/prcf/tasks/parkour/config/TIMP/README.md)。
+PRCF 当前的目录结构。Mimic 和 Parkour Baseline 的运行命令见 [项目 README](../README.md)。
 
 ## 1. 当前目录
 
@@ -11,6 +11,8 @@ PRCF/
 ├── scripts/
 │   ├── train.py                 # 训练、准备环境、创建 runner
 │   ├── play.py                  # 加载 checkpoint 看策略
+│   ├── train_baseline.py        # Baseline 训练与续训
+│   ├── play_baseline.py         # Baseline 策略回放与地形预览
 │   ├── replay_motion.py         # 回放输入动作、编辑障碍物
 │   ├── export_reference.py      # 执行 checkpoint，写出单个 AMP NPZ
 │   ├── csv_to_npz_e1.py          # 重定向 CSV 转 mjlab NPZ
@@ -24,7 +26,7 @@ PRCF/
 │       ├── mimic/config/
 │       │   ├── e1/               # 基线环境、PPO、MDP 和任务注册
 │       │   └── e1_reference/     # 参考残差动作和脚部跟踪奖励
-│       └── parkour/config/TIMP/  # 地形索引 AMP 与几何支撑适应基线
+│       └── parkour/config/baseline/  # E1 视觉越障与地形路由 AMP
 ├── logs/
 │   ├── <task>/<run>/             # 模型、TensorBoard、训练配置
 │   └── exports/                 # 导出的 AMP NPZ
@@ -39,7 +41,7 @@ Mimic 的任务注册、环境和奖励继续放在 `src/prcf/tasks/mimic/config
 
 ## 2. 单个任务变体的内部结构
 
-TIMP 基线集中在 [`parkour/config/TIMP/`](../src/prcf/tasks/parkour/config/TIMP/README.md)。
+Parkour Baseline 集中在 [`parkour/config/baseline/`](../src/prcf/tasks/parkour/config/baseline/)。
 `env_cfgs.py`、`rl_cfg.py` 和 `terrains.py` 组装实验，`mdp/` 管理环境逻辑，`rl/`
 管理 AMP 和 PPO 扩展。`reference_pools.json` 维护各 AMP 头对应的物理参考数据。
 
@@ -103,19 +105,20 @@ RSL-RL 已有接口，仅覆盖项目需要的部分。旧项目提供组织参�
 
 ## 3. 消融与实验对照
 
-每个正式对照实验使用独立目录和任务 ID。Mimic 和 TIMP 已注册，PRCF 完整方法与消融为拟定项。
+每个正式对照实验使用独立目录和任务 ID。Mimic 和 Baseline 已注册，PRCF 完整方法与消融为拟定项。
 
-| 实验目录 | 拟定任务 ID | 用途 |
+| 实验目录 | 任务 ID | 用途 |
 |---|---|---|
 | `mimic/config/e1` | `PRCF-Mimic-E1-25DoF` | 物理参考准备 |
-| `parkour/config/TIMP` | `PRCF-Parkour-E1-25DoF-TIMP` | 地形索引 AMP 与几何支撑适应基线 |
+| `mimic/config/e1_reference` | `PRCF-Mimic-E1-25DoF-Reference` | 参考残差动作与脚部跟踪 |
+| `parkour/config/baseline` | `PRCF-Parkour-E1-25DoF-Baseline` | 视觉越障与地形路由 AMP |
 | `parkour/config/e1_25dof_prcf` | `PRCF-Parkour-E1-21DoF-Full` | 完整可靠感知与接触方法 |
 | `parkour/config/e1_25dof_no_memory` | `PRCF-Parkour-E1-21DoF-NoMemory` | 移除历史几何，保留明确的当前帧输入方案 |
 | `parkour/config/e1_25dof_no_reliability` | `PRCF-Parkour-E1-21DoF-NoReliability` | 保留记忆，移除可靠性信息及其决策作用 |
 | `parkour/config/e1_25dof_no_contact_feasibility` | `PRCF-Parkour-E1-21DoF-NoContactFeasibility` | 保留接触预测，移除执行结果可行性评价 |
 
-任务 ID 同时绑定环境配置、算法配置和 runner，`train.py` 与 `play.py` 共用
-注册入口，避免训练和评估误选不同的实现。前述消融是实验组织示例，具体
+任务 ID 同时绑定环境配置、算法配置和 runner。Mimic 使用 `train.py` 和 `play.py`，
+Baseline 使用 `train_baseline.py` 和 `play_baseline.py`。前述消融是实验组织示例，具体
 对照定义随最终算法明确后固定，并记录于每个变体的 `README.md`。
 
 ### 复用方式
