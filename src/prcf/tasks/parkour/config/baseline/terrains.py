@@ -37,7 +37,7 @@ class SingleBoxTerrainCfg(SubTerrainCfg):
     front_x: float = 1.53
     box_length: float = 1.20
     box_width: float = 1.20
-    box_height_range: tuple[float, float] = (0.70, 1.0)
+    box_height_range: tuple[float, float] = (0.55, 0.75)
 
     @property
     def end_x(self):

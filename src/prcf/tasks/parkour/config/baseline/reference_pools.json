@@ -19,11 +19,11 @@
     ],
     "box": [
       {
-        "file": "up_box.npz",
+        "file": "I11.npz",
         "weight": 1.0
       },
       {
-        "file": "down_box.npz",
+        "file": "I12.npz",
         "weight": 1.0
       }
     ]
