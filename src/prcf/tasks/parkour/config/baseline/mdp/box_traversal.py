@@ -12,6 +12,7 @@ from ..terrains import SingleBoxTerrainCfg, terrain_difficulties
 CLIMB_TARGET_OFFSET = 0.45
 CLIMB_TARGET_RADIUS = 0.25
 CLIMB_PELVIS_CLEARANCE = 0.45
+CLIMB_APPROACH_DISTANCE = 0.45
 
 
 class BoxTaskGeometry:
@@ -77,6 +78,11 @@ class BoxTraversal(ManagerTermBase):
     self.mount_bonus = torch.zeros_like(self.mounted)
     self.exit_bonus = torch.zeros_like(self.mounted)
     self.lift = torch.zeros(self.num_envs, device=self.device)
+    self.horizontal_progress = torch.zeros_like(self.lift)
+    self.reached_box_front = torch.zeros_like(self.mounted)
+    self.feet_on_top = torch.zeros_like(self.mounted)
+    self._best_horizontal_progress = torch.zeros_like(self.lift)
+    self._horizontal_progress_initialized = torch.zeros_like(self.mounted)
     self._previous_z = torch.zeros_like(self.lift)
     self._was_approaching = torch.zeros_like(self.mounted)
     self._top_steps = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
@@ -92,6 +98,8 @@ class BoxTraversal(ManagerTermBase):
       env_ids = slice(None)
     for buffer in (
       self.mounted, self.passed, self.mount_bonus, self.exit_bonus, self.lift,
+      self.horizontal_progress, self.reached_box_front, self.feet_on_top,
+      self._best_horizontal_progress, self._horizontal_progress_initialized,
       self._previous_z, self._was_approaching, self._top_steps,
       self._ground_steps, self._outside_steps,
     ):
@@ -121,6 +129,20 @@ class BoxTraversal(ManagerTermBase):
       | (climbing & (x >= rear + 0.15))
     )
 
+    valid_climb = climbing & in_corridor & ~bypass
+    progress_start = front - CLIMB_APPROACH_DISTANCE
+    progress_span = CLIMB_APPROACH_DISTANCE + CLIMB_TARGET_OFFSET
+    progress = ((x - progress_start) / progress_span).clamp(0.0, 1.0)
+    best_progress = self._best_horizontal_progress
+    gain = (progress - best_progress).clamp_min(0.0)
+    self.horizontal_progress.copy_(torch.where(
+      valid_climb & self._horizontal_progress_initialized, gain / env.step_dt, 0.0,
+    ))
+    # The first valid step seeds the record, including resets inside the progress zone.
+    best_progress.copy_(torch.where(valid_climb, torch.maximum(best_progress, progress), best_progress))
+    self._horizontal_progress_initialized |= valid_climb
+    self.reached_box_front |= valid_climb & (x >= progress_start)
+
     contacts = env.scene[sensor_name].data
     assert contacts.pos is not None and contacts.normal is not None
     assert contacts.found is not None and contacts.force is not None
@@ -134,11 +156,12 @@ class BoxTraversal(ManagerTermBase):
       (px >= front[:, None]) & (px <= rear[:, None])
       & (py.abs() <= half_width[:, None]) & ((pz - top[:, None]).abs() <= 0.04)
     )
-    on_top = self._supported_feet(force, top_region, contact_force_threshold)
+    both_feet_on_top = self._supported_feet(force, top_region, contact_force_threshold).all(dim=1)
+    self.feet_on_top |= valid_climb & both_feet_on_top
     stable = (-robot.projected_gravity_b[:, 2] > 0.8) & (robot.root_link_lin_vel_w[:, 2].abs() < 0.5)
     near_top_goal = (x - front - CLIMB_TARGET_OFFSET).square() + y.square() <= CLIMB_TARGET_RADIUS**2
     mounting = (
-      climbing & ~bypass & stable & near_top_goal & on_top.all(dim=1)
+      climbing & ~bypass & stable & near_top_goal & both_feet_on_top
       & (z >= top + CLIMB_PELVIS_CLEARANCE)
       & (torch.linalg.vector_norm(robot.root_link_lin_vel_w[:, :2], dim=1) < 0.30)
     )
@@ -157,8 +180,7 @@ class BoxTraversal(ManagerTermBase):
     self.passed |= self.exit_bonus
 
     approaching = (
-      climbing & in_corridor & ~bypass
-      & (x >= front - 0.45) & (x <= front + 0.25)
+      valid_climb & (x >= progress_start) & (x <= front + 0.25)
     )
     lift = ((z - self._previous_z) / (0.4 * env.step_dt)).clamp(-1.0, 1.0)
     self.lift.copy_(torch.where(approaching & self._was_approaching, lift, 0.0))
@@ -180,6 +202,10 @@ def box_traversal(env) -> BoxTraversal | None:
 
 def box_lift_progress(env):
   return box_traversal(env).lift
+
+
+def box_horizontal_progress(env):
+  return box_traversal(env).horizontal_progress
 
 
 def box_mount_bonus(env):

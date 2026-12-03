@@ -32,7 +32,8 @@ from prcf.asset.robot.e1.e1_constants import E1_ACTION_SCALE, get_e1_robot_cfg, 
 from mjlab.managers.metrics_manager import MetricsTermCfg
 from .mdp import amp
 from .mdp.box_traversal import (
-  BoxTraversal, box_exit_bonus, box_lift_progress, box_mount_bonus, box_task_succeeded, reset_box_pose,
+  BoxTraversal, box_exit_bonus, box_horizontal_progress, box_lift_progress, box_mount_bonus,
+  box_task_succeeded, reset_box_pose,
 )
 from . import mdp
 from .constants import MJLAB_JOINT_NAMES
@@ -562,6 +563,7 @@ def baseline_env_cfg(
   if has_box:
     rewards.update(
       box_lift_progress=RewardTermCfg(func=box_lift_progress, weight=3.0),
+      box_horizontal_progress=RewardTermCfg(func=box_horizontal_progress, weight=2.0),
       box_mount_bonus=RewardTermCfg(func=box_mount_bonus, weight=20.0),
       box_exit_bonus=RewardTermCfg(func=box_exit_bonus, weight=30.0),
     )

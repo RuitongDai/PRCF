@@ -131,6 +131,9 @@ def terrain_tracking_progress(
       if count > 0:
         stats[f"box_{task}_episodes"] = count
         stats[f"box_{task}_success_rate"] = (episodes & box_success).sum() / count
+        if task == "up":
+          stats["box_up_reached_front_rate"] = (episodes & box.reached_box_front[env_ids]).sum() / count
+          stats["box_up_feet_on_top_rate"] = (episodes & box.feet_on_top[env_ids]).sum() / count
   return stats
 
 

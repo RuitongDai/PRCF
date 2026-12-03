@@ -96,14 +96,16 @@ class BaselineTests(unittest.TestCase):
                                     difficulty_range=(0.0, 1.0), num_rows=2)
         origin = torch.tensor([[2., 3., 0.], [4., 5., 0.], [6., 7., 0.], [8., 9., 0.]])
         front = long_box.front_x
+        long_top = long_box.height_at(1.0)
+        short_top = short_box.height_at(0.0)
         robot = SimpleNamespace(
             root_link_pos_w=origin + torch.tensor([[front + .05, 0., .75], [front + .05, .85, .75],
-                                                  [short_box.end_x - .40, 0., 1.45], [front, 0., .75]]),
+                                                  [short_box.end_x - .40, 0., short_top + .66], [front, 0., .75]]),
             projected_gravity_b=torch.tensor([[0., 0., -1.]]).repeat(4, 1),
             root_link_lin_vel_w=torch.zeros(4, 3),
         )
-        position = origin + torch.tensor([[front + .45, 0., 1.], [front + .05, 0., 1.],
-                                          [short_box.end_x - .40, 0., .70], [front, 0., 0.]])
+        position = origin + torch.tensor([[front + .45, 0., long_top], [front + .05, 0., long_top],
+                                          [short_box.end_x - .40, 0., short_top], [front, 0., 0.]])
         contacts = SimpleNamespace(pos=position[:, None, :].repeat(1, 8, 1), found=torch.ones(4, 8),
                                    force=torch.tensor([8., 0., 0.]).repeat(4, 8, 1),
                                    normal=torch.tensor([1., 0., 0.]).repeat(4, 8, 1))
@@ -130,14 +132,33 @@ class BaselineTests(unittest.TestCase):
 
         for _ in range(4):
             self.assertFalse(step().any())
+            self.assertFalse(route.horizontal_progress.any())  # No reward for the initial pose.
+        self.assertEqual(route.reached_box_front.tolist(), [True, False, False, False])
         robot.root_link_pos_w[:, 2] += .008
         self.assertEqual(step().tolist(), [False, True, False, False])
         torch.testing.assert_close(route.lift, torch.tensor([1., 0., 0., 0.]))
 
-        robot.root_link_pos_w[0] = origin[0] + torch.tensor([front + .45, 0., 1.66])
+        start_x = robot.root_link_pos_w[0, 0].item()
+        robot.root_link_pos_w[0, 0] = start_x + .09
+        step()
+        torch.testing.assert_close(route.horizontal_progress, torch.tensor([5., 0., 0., 0.]))
+        for offset in (0., .09):
+            robot.root_link_pos_w[0, 0] = start_x + offset
+            step()
+            self.assertFalse(route.horizontal_progress.any())
+        robot.root_link_pos_w[0, 0] = start_x + .18
+        robot.root_link_pos_w[0, 1] = origin[0, 1] + .85
+        step()
+        self.assertFalse(route.horizontal_progress.any())
+        robot.root_link_pos_w[0, 1] = origin[0, 1]
+        step()
+        torch.testing.assert_close(route.horizontal_progress, torch.tensor([5., 0., 0., 0.]))
+
+        robot.root_link_pos_w[0] = origin[0] + torch.tensor([front + .45, 0., long_top + .66])
         for _ in range(5):
             step()
             self.assertFalse(route.mounted.any())  # Vertical box face.
+            self.assertFalse(route.feet_on_top.any())
         contacts.normal[:, :, :] = torch.tensor([0., 0., 1.])
         contacts.found[0, 4:] = 0
         for _ in range(5):
@@ -147,6 +168,7 @@ class BaselineTests(unittest.TestCase):
         for _ in range(4):
             step()
             self.assertFalse(route.mounted.any())
+            self.assertEqual(route.feet_on_top.tolist(), [True, False, False, False])
         step()
         self.assertEqual(route.mount_bonus.tolist(), [True, False, False, False])
         step()
@@ -166,6 +188,10 @@ class BaselineTests(unittest.TestCase):
         route.reset(torch.tensor([0, 2]))
         self.assertFalse(route.mounted.any())
         self.assertFalse(route.passed.any())
+        self.assertFalse(route.feet_on_top.any())
+        self.assertFalse(route.reached_box_front.any())
+        step()
+        self.assertFalse(route.horizontal_progress.any())
 
     def test_camera_history_waits_for_real_capture_and_refills_after_reset(self):
         sensor = SimpleNamespace(
