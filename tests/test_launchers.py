@@ -11,6 +11,33 @@ from test_mimic import fixture_motion
 
 
 class PlayTests(unittest.TestCase):
+    def test_depth_preview_keeps_checkpoint_inputs_and_matches_clip_frequency(self):
+        from prcf.tasks.parkour.config.baseline.env import BaselineEnv
+        from scripts.play import main
+
+        _, motion = fixture_motion()
+        motion['fps'] = np.asarray([30.0])
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.npz'
+            np.savez_compressed(source, **motion)
+            env, runner = Mock(), Mock()
+            with (
+                patch('scripts.play.build_runner', return_value=(env, runner)) as build,
+                patch('mjlab.viewer.ViserPlayViewer') as viewer,
+            ):
+                self.assertEqual(main([
+                    '--motion-file', str(source), '--checkpoint', 'model.pt', '--depth-camera',
+                ]), 0)
+
+            _, cfg, agent, _ = build.call_args.args
+            camera = next(sensor for sensor in cfg.scene.sensors if sensor.name == 'depth_camera')
+            self.assertEqual(camera.update_period_steps, 3)
+            self.assertEqual(cfg.observations['depth'].terms['frames'].params['history_stride'], 3)
+            self.assertEqual(agent.obs_groups, {'actor': ('actor',), 'critic': ('critic',)})
+            self.assertIs(build.call_args.kwargs['env_cls'], BaselineEnv)
+            viewer.return_value.run.assert_called_once_with()
+            env.close.assert_called_once_with()
+
     def test_play_uses_temporary_reference_and_cleans_up(self):
         from scripts.play import main
         _,motion=fixture_motion()

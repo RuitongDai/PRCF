@@ -106,12 +106,13 @@ uv run python scripts/train.py "$MIMIC_TASK" \
   --motion-file "$MIMIC_MOTION" --checkpoint "$MIMIC_CKPT" \
   --device cuda:0 --num-envs 4096 --max-iterations 3000
 
-uv run python scripts/play.py PRCF-Mimic-E1-25DoF-Reference\
-  --motion-file src/prcf/asset/motion/e1/npz/I11.json\
-  --checkpoint logs/PRCF-Mimic-E1-25DoF-Reference/20261130_143403_251819/model_6000.pt\   
-  --device cuda:0 \
-  --viewer viser
+uv run python scripts/play.py PRCF-Mimic-E1-25DoF-Reference \
+  --motion-file src/prcf/asset/motion/e1/npz/I11.json \
+  --checkpoint logs/PRCF-Mimic-E1-25DoF-Reference/20261130_143403_251819/model_6000.pt \
+  --device cpu --depth-camera
 ```
+
+加 `--depth-camera` 后默认使用 Viser。在 **Controls → Camera Feeds** 查看深度图。50 Hz 的动作每 5 个控制步采一帧深度，即 10 Hz。相机使用独立的 `depth` 观测组，原有 Mimic checkpoint 仍然读取原来的策略输入。
 
 ### 4. 导出 AMP 参考
 

@@ -49,12 +49,16 @@ def baseline_robot_cfg():
   return robot
 
 
-def baseline_robot_spec():
-  spec = get_spec()
+def add_robot_depth_camera(spec):
   torso = spec.body("torso_link")
-  angle = math.radians(70)
+  angle = math.radians(45)
   torso.add_camera(name="depth_cam", pos=(0.09, 0.0, 0.18),
                    xyaxes=(0, -1, 0, math.sin(angle), 0, math.cos(angle)), fovy=58)
+
+
+def baseline_robot_spec():
+  spec = get_spec()
+  add_robot_depth_camera(spec)
   spec.add_sensor(name="angular-velocity", type=mujoco.mjtSensor.mjSENS_GYRO,
                   objtype=mujoco.mjtObj.mjOBJ_SITE, objname="imu_in_torso")
   spec.add_sensor(name="orientation", type=mujoco.mjtSensor.mjSENS_FRAMEQUAT,

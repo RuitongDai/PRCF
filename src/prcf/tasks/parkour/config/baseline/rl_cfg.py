@@ -31,5 +31,6 @@ def baseline_rl_cfg(*, play=False, names=TERRAINS, manifest=str(DEFAULT_POOLS), 
         actor=RslRlModelCfg(class_name=f'{VDWLMLPActorModel.__module__}:VDWLMLPActorModel',
                           hidden_dims=(512, 256, 128), distribution_cfg={
                               'class_name': 'GaussianDistribution', 'init_std': 1., 'std_type': 'scalar'}),
-        critic=RslRlModelCfg(hidden_dims=(512, 256, 128)), algorithm=algorithm,
+        critic=RslRlModelCfg(hidden_dims=(512, 256, 128)),
+        algorithm=algorithm,
     )

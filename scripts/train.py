@@ -74,7 +74,7 @@ def prepare_env(task_id, source, reference_path, *, play=False, num_envs=1, seed
     return cfg, agent, clip, frames, fps
 
 
-def build_runner(task_id, cfg, agent_cfg, device, *, checkpoint=None, log_dir=None):
+def build_runner(task_id, cfg, agent_cfg, device, *, checkpoint=None, log_dir=None, env_cls=None):
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
     from mjlab.tasks.registry import load_runner_cls
@@ -89,7 +89,8 @@ def build_runner(task_id, cfg, agent_cfg, device, *, checkpoint=None, log_dir=No
                     'Use its matching task ID; action meanings may differ.')
     if device.startswith('cuda') and not torch.cuda.is_available():
         raise RuntimeError('CUDA is unavailable. Check nvidia-smi or use --device cpu.')
-    env = ManagerBasedRlEnv(cfg, device=device)
+    env_type = ManagerBasedRlEnv if env_cls is None else env_cls
+    env = env_type(cfg, device=device)
     try:
         wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         train_cfg = asdict(agent_cfg)
