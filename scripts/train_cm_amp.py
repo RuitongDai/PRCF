@@ -64,7 +64,7 @@ def main(argv=None):
         parser.error("--max-iterations must be positive")
     expert_path = args.expert_dir or args.manifest
     if expert_path is None and not args.dry_run:
-        expert_path = Path("logs/exports/cm_amp/expert")
+        expert_path = Path("src/prcf/asset/motion/e1/cm_amp")
     if args.expert_dir is not None and not args.expert_dir.is_dir():
         parser.error(f"expert directory does not exist: {args.expert_dir}")
     expert_data = str(expert_path.resolve()) if expert_path is not None else None
