@@ -1,4 +1,4 @@
-"""Run a Mimic checkpoint and export one AMP observation NPZ per rollout."""
+"""Run a Mimic checkpoint and export AMP or paired CM-AMP data per rollout."""
 
 import argparse
 import json
@@ -12,10 +12,13 @@ from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 
 from prcf.asset.scene import SceneBuilder
+from prcf.tasks.parkour.config.cm_amp.motion_loader import ExpertRolloutRecorder, load_skill_segments
 
 if __package__:
+    from .play import add_depth_preview
     from .train import build_runner, dry_run, new_run_dir, prepare_env
 else:
+    from play import add_depth_preview
     from train import build_runner, dry_run, new_run_dir, prepare_env
 
 
@@ -78,7 +81,7 @@ def scan_static_scene(scene, root_position, heading):
 
 
 
-def collect_rollout(env, policy, robot, body_indices, substep_torques, frames):
+def collect_rollout(env, policy, robot, body_indices, substep_torques, frames, *, recorder=None):
     """Record the actual state at each control interval's end."""
     raw = env.unwrapped
     command = raw.command_manager.get_term('motion')
@@ -91,6 +94,8 @@ def collect_rollout(env, policy, robot, body_indices, substep_torques, frames):
     root = robot.body_names.index('pelvis')
     sensors = [raw.scene[f'contact_{part}'] for part in CONTACT_BODIES]
     observation, _ = env.reset()
+    if recorder is not None:
+        recorder.capture_depth(0.0)
     termination = 'motion_finished'
     reference_frames = []
     for _ in range(frames - 1):
@@ -116,6 +121,8 @@ def collect_rollout(env, policy, robot, body_indices, substep_torques, frames):
         for name, value in step_data.items():
             measurements[name].append(value.clone())
         reference_frames.append(command.time_steps[0].clone())
+        if recorder is not None:
+            recorder.record_step()
         if bool(raw.reset_terminated[0]):
             termination = 'environment_termination'
             break
@@ -129,7 +136,8 @@ def collect_rollout(env, policy, robot, body_indices, substep_torques, frames):
     return samples, termination
 
 
-def write_trajectory(path, samples, *, fps, clip, joint_names, body_names, termination, expected_frames):
+def write_trajectory(path, samples, *, fps, clip, joint_names, body_names, termination, expected_frames,
+                     context=None):
     root_position = samples['root_pos_w']
     heading = heading_rotation(samples['root_quat_w'])
     height, hit = scan_static_scene(clip.scene, root_position, heading)
@@ -164,11 +172,12 @@ def write_trajectory(path, samples, *, fps, clip, joint_names, body_names, termi
             height_ray_range=np.float32(HEIGHT_RAY_RANGE), height_miss_value=np.float32(HEIGHT_MISS_VALUE),
             clip_id=np.str_(clip.clip_id), scene_json=np.str_(json.dumps(clip.scene)),
             termination=np.str_(termination), expected_frames=np.int32(expected_frames),
+            **(context or {}),
         )
     print(f'Saved {path}  amp_obs={amp_obs.shape}  termination={termination}')
 
 
-def export_rollouts(args, cfg, agent, clip, frames, fps):
+def export_rollouts(args, cfg, agent, clip, frames, fps, *, skill_segments=()):
     # Play configuration starts at frame 0. End each attempt at the first done.
     cfg.auto_reset = False
     cfg.commands['motion'].debug_vis = False
@@ -190,6 +199,12 @@ def export_rollouts(args, cfg, agent, clip, frames, fps):
         return torque.new_zeros(env.num_envs)
 
     cfg.metrics = {'capture_torque': MetricsTermCfg(func=capture_torque, per_substep=True)}
+    env_options = {}
+    if args.context_motion:
+        from prcf.tasks.parkour.config.baseline.env import BaselineEnv
+
+        add_depth_preview(cfg, fps)
+        env_options['env_cls'] = BaselineEnv
     if args.dry_run:
         print(json.dumps(dry_run(cfg), indent=2))
         return
@@ -201,7 +216,9 @@ def export_rollouts(args, cfg, agent, clip, frames, fps):
     else:
         directory = new_run_dir(args.log_root, args.task)
 
-    env, runner = build_runner(args.task, cfg, agent, args.device, checkpoint=args.checkpoint)
+    env, runner = build_runner(
+        args.task, cfg, agent, args.device, checkpoint=args.checkpoint, **env_options,
+    )
     try:
         robot = env.unwrapped.scene['robot']
         command = env.unwrapped.command_manager.get_term('motion')
@@ -210,12 +227,19 @@ def export_rollouts(args, cfg, agent, clip, frames, fps):
         policy = runner.get_inference_policy(device=args.device)
         with torch.inference_mode():
             for attempt in range(args.attempts):
-                samples, termination = collect_rollout(env, policy, robot, body_indices, substep_torques, frames)
-                name = 'amp_obs.npz' if args.attempts == 1 else f'amp_obs_{attempt:04d}.npz'
+                recorder = ExpertRolloutRecorder(env.unwrapped, fps) if args.context_motion else None
+                samples, termination = collect_rollout(
+                    env, policy, robot, body_indices, substep_torques, frames, recorder=recorder,
+                )
+                context = None
+                if recorder is not None:
+                    context = recorder.arrays(samples['reference_frame'], clip.clip_id, skill_segments)
+                stem = 'expert' if args.context_motion else 'amp_obs'
+                name = f'{stem}.npz' if args.attempts == 1 else f'{stem}_{attempt:04d}.npz'
                 write_trajectory(
                     args.output_file or directory / name, samples, fps=fps, clip=clip,
                     joint_names=robot.joint_names, body_names=body_names, termination=termination,
-                    expected_frames=frames - 1,
+                    expected_frames=frames - 1, context=context,
                 )
                 if hasattr(policy, 'reset'):
                     policy.reset(torch.ones(1, device=args.device, dtype=torch.bool))
@@ -235,6 +259,10 @@ def main(argv=None):
     parser.add_argument('--output-file', type=Path, help='explicit NPZ path for a single attempt')
     parser.add_argument('--dry-run', action='store_true', help='compile the scene without running a policy')
     parser.add_argument('--attempts', type=int, default=1)
+    parser.add_argument('--context-motion', action='store_true',
+                        help='include synchronized raw depth and proprioception for CM-AMP')
+    parser.add_argument('--skill-segments', type=Path,
+                        help='JSON list of {skill, start_frame, end_frame} reference-frame ranges')
     parser.add_argument('--amp', action='store_true', help=argparse.SUPPRESS)  # Legacy command alias.
     args = parser.parse_args(argv)
     if not args.dry_run and not args.checkpoint:
@@ -243,11 +271,19 @@ def main(argv=None):
         parser.error('--attempts must be positive')
     if args.output_file and (args.attempts != 1 or args.output_file.suffix != '.npz'):
         parser.error('--output-file requires a .npz path and one attempt')
+    if args.skill_segments is not None and not args.context_motion:
+        parser.error('--skill-segments requires --context-motion')
+    try:
+        skill_segments = load_skill_segments(args.skill_segments)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
     with TemporaryDirectory(prefix='prcf-export-') as temp:
         cfg, agent, clip, frames, fps = prepare_env(
             args.task, args.motion_file, Path(temp) / 'reference.npz', play=True, seed=args.seed)
-        export_rollouts(args, cfg, agent, clip, frames, fps)
+        if skill_segments and skill_segments[-1][1] > frames:
+            parser.error(f'Skill segment end_frame cannot exceed the reference length ({frames}).')
+        export_rollouts(args, cfg, agent, clip, frames, fps, skill_segments=skill_segments)
     return 0
 
 
